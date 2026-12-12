@@ -46,6 +46,9 @@ services:
       # no restart needed. Mounted read-write because yt-dlp writes refreshed
       # cookies back to the file after each run.
       COOKIES_FILE: /cookies/cookies.txt
+      # Per-user cookies (/cookies), one <user_id>.txt each, mode 600. A user's
+      # own file replaces COOKIES_FILE for their downloads.
+      USER_COOKIES_DIR: /data/cookies
       LOG_FILE: /data/tg-media-bot.log
       # Auto-allowed groups (bot added by an ALLOWED_USER) persist here
       ALLOWED_CHATS_FILE: /data/allowed_chats.json
@@ -62,6 +65,10 @@ services:
       - bot-logs:/data
       - ./cookies:/cookies
       - ./plugins:/plugins
+      # The local Bot API server (TELEGRAM_LOCAL) hands out files it receives
+      # as paths on its own disk, so the bot reads uploaded cookies.txt files
+      # from here (and deletes the server's copy). Uploads still go over HTTP.
+      - ~/telegram-bot-api-data:/var/lib/telegram-bot-api
     depends_on:
       telegram-bot-api:
         condition: service_healthy

@@ -82,6 +82,10 @@ def create_router(bot: Bot) -> Dispatcher:
     dp.message.register(cmd_formats, Command("formats"))
     dp.message.register(cmd_minimal, Command("minimal"))
     dp.message.register(cmd_topic, Command("topic"))
+    # /cookies, including a cookies.txt sent with /cookies as its caption…
+    dp.message.register(cmd_cookies, Command("cookies"))
+    # …or sent as a reply to /cookies (or to the bot's 🍪 reply).
+    dp.message.register(cmd_cookies, _is_cookies_upload_reply)
 
     # Inline quality-picker button presses
     @dp.callback_query(lambda c: (c.data or "").startswith("q:"))
@@ -163,3 +167,15 @@ async def cmd_topic(message, bot: Bot):
     from ..commands import CommandHandlers
     ch = CommandHandlers(bot)
     await ch.cmd_topic(message)
+
+
+def _is_cookies_upload_reply(message) -> bool:
+    from ..commands.handlers import is_cookies_prompt
+    return message.document is not None and is_cookies_prompt(message.reply_to_message)
+
+
+async def cmd_cookies(message, bot: Bot):
+    """Handle /cookies command."""
+    from ..commands import CommandHandlers
+    ch = CommandHandlers(bot)
+    await ch.cmd_cookies(message)

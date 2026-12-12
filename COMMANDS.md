@@ -49,6 +49,7 @@ Send me any media URL and I'll download and send it back to you.
 /status - Show your active downloads
 /minimal on|off - Toggle minimal UI (default on: no status messages, just the post)
 /topic lock|unlock|status - Restrict the bot to one forum topic in this group
+/cookies - Use your own cookies for login-only posts (private chat only)
 
 <b>Supported Platforms:</b>
 • YouTube
@@ -236,6 +237,55 @@ Other topics, including General, are now ignored. /topic unlock to undo.
 - Per-chat — each group can lock to its own topic independently, or not lock at all.
 - Only applies to groups/supergroups with topics enabled; has no effect in a private chat.
 - Persists across restarts if `TOPIC_LOCK_FILE` is set.
+
+---
+
+### `/cookies`
+
+Store your own cookies, so your downloads can fetch posts that need you to
+be logged in. **Private chat with the bot only.** Your cookies replace the
+bot's shared `COOKIES_FILE` for your downloads only.
+
+**Usage:**
+```
+/cookies                          show instructions
+(file) caption: /cookies          upload a Netscape cookies.txt
+(file) as a reply to /cookies     same, as a reply
+/cookies <site> <cookie string>   paste one site's Cookie header
+/cookies status                   which domains are covered
+/cookies delete                   remove your cookies
+```
+
+Sites for pasting: `reddit`, `instagram`, `x` (writes both .x.com and
+.twitter.com), `tiktok`, `youtube`, `bluesky`. The cookie string is the
+`Cookie` request header from your browser's developer tools (Network tab →
+a request to the site → Request Headers), e.g.
+`/cookies reddit reddit_session=...; token_v2=...`. Pasting replaces that
+site's cookies and keeps your other sites'. Pasted cookies are written with
+path `/`, secure, and a one-year expiry.
+
+**Responses:**
+```
+✅ Cookies saved and your message deleted.
+They cover: instagram.com (4), reddit.com (6), x.com (3)
+```
+```
+🍪 Your cookies cover: instagram.com (4), reddit.com (6)
+They're used for your downloads instead of the bot's shared cookies.
+```
+
+**Notes:**
+- Every message carrying cookies (an upload or a pasted string) is deleted as
+  soon as it's read, including ones that are rejected.
+- Uploads must be Netscape format: a `# Netscape HTTP Cookie File` header
+  and/or tab-separated cookie lines. JSON exports and anything else are rejected.
+- `/cookies status` shows domains and cookie counts, never values.
+- In a group, `/cookies` is refused and the message deleted (if the bot has
+  the right to delete messages there).
+- Downloads made with your own cookies are never put in the media cache, so
+  nobody else can be resent a private post by sending the same link.
+- Stored as `<your user id>.txt` (mode 600) in `USER_COOKIES_DIR`;
+  `/cookies` is disabled when that isn't set.
 
 ---
 

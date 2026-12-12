@@ -1,6 +1,7 @@
 """yt-dlp downloader implementation."""
 
 import asyncio
+import contextvars
 import json
 import re
 import shutil
@@ -14,6 +15,12 @@ from typing import Callable, List, Optional, Tuple
 from ..config import get_settings
 from ..types.download import MediaFormat
 from ..utils.logger import get_logger
+
+# A per-download cookies.txt (a user's own, from /cookies) that replaces the
+# global COOKIES_FILE / browser cookies for that download only. A context
+# variable, because one YtDlpDownloader serves concurrent download tasks.
+_COOKIES_OVERRIDE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "ytdlp_cookies_override", default=None)
 
 logger = get_logger()
 
@@ -259,8 +266,12 @@ class YtDlpDownloader:
             raise RuntimeError(f"yt-dlp not found or not working: {e}")
 
     def _cookie_args(self) -> List[str]:
-        """yt-dlp cookie flags. A cookies.txt (if present) wins over browser
-        cookies; in Docker the file is the only option (no browser)."""
+        """yt-dlp cookie flags. A per-download (user) cookie file wins, then
+        COOKIES_FILE (if present), then browser cookies; in Docker the file is
+        the only option (no browser)."""
+        override = _COOKIES_OVERRIDE.get()
+        if override:
+            return ["--cookies", override]
         cookies_file = self.settings.cookies_file
         if cookies_file and Path(cookies_file).exists():
             return ["--cookies", cookies_file]
@@ -431,6 +442,7 @@ class YtDlpDownloader:
         preferred_format: MediaFormat = MediaFormat.AUTO,
         progress_callback: Optional[callable] = None,
         max_height: Optional[int] = None,
+        cookies_file: Optional[str] = None,
     ) -> DownloadResult:
         """
         Download media from URL.
@@ -441,10 +453,23 @@ class YtDlpDownloader:
             preferred_format: Preferred media format (video/audio/auto)
             progress_callback: Optional callback for progress updates
             max_height: Optional max video height (e.g. 720) from the picker
+            cookies_file: Optional cookies.txt for this download only (a
+                user's own), used instead of COOKIES_FILE / browser cookies.
+                yt-dlp writes refreshed cookies back to it.
 
         Returns:
             DownloadResult with success status and file info.
         """
+        token = _COOKIES_OVERRIDE.set(cookies_file)
+        try:
+            return await self._download(
+                url, output_dir, preferred_format, progress_callback, max_height)
+        finally:
+            _COOKIES_OVERRIDE.reset(token)
+
+    async def _download(
+        self, url, output_dir, preferred_format, progress_callback, max_height,
+    ) -> DownloadResult:
         if not self.validate_url(url):
             return DownloadResult(success=False, error="Invalid URL")
 

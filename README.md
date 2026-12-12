@@ -181,6 +181,7 @@ All settings are loaded from `.env` (see `src/config/settings.py`).
 | `USE_BROWSER_COOKIES` | no | `true` | Use browser cookies (forced off in Docker) |
 | `BROWSER_NAME` | no | `firefox` | Browser to read cookies from |
 | `COOKIES_FILE` | no | empty | Path to a Netscape `cookies.txt` for authenticated downloads; takes precedence over browser cookies when present (the Docker way to auth) |
+| `USER_COOKIES_DIR` | no | empty (`/data/cookies` in Docker) | Directory for per-user cookie files set with `/cookies`; empty disables `/cookies` |
 | `ALLOWED_CHATS_FILE` | no | empty | Path to a JSON file persisting group chats an allowed user has activated the bot in |
 | `TOPIC_LOCK_FILE` | no | empty | Path to a JSON file persisting per-chat forum-topic locks set via `/topic lock` |
 | `MEDIA_CACHE_FILE` | no | empty | Path to a JSON file caching `file_id`s so repeat URLs are resent instantly |
@@ -222,6 +223,22 @@ Some sources (Instagram, age-restricted videos, etc.) need a logged-in session. 
 
 - **Bare Python:** set `USE_BROWSER_COOKIES=true` and `BROWSER_NAME` to pull cookies from your local browser.
 - **Docker:** export a Netscape `cookies.txt`, drop it in `./cookies/`, and it's used per-download (`COOKIES_FILE=/cookies/cookies.txt`, mounted by `docker-compose.yml`). A present `cookies.txt` takes precedence over browser cookies.
+
+#### Per-user cookies (`/cookies`)
+
+Each user can also store their own cookies, in a private chat with the bot. Their downloads then use their cookies instead of the shared `COOKIES_FILE`, so they can fetch posts only their account can see.
+
+- **Upload:** send a Netscape `cookies.txt` with `/cookies` as the caption, or reply to `/cookies` with the file. Anything that isn't a Netscape cookie file is rejected.
+- **Paste one site:** `/cookies <site> <cookie string>`, where the string is the `Cookie` request header copied from the browser's developer tools. Sites: `reddit`, `instagram`, `x` (also covers twitter.com), `tiktok`, `youtube`, `bluesky`. This replaces that site's cookies and keeps the rest.
+- `/cookies status` lists the domains covered (never the values); `/cookies delete` removes the file.
+
+How they're handled:
+
+- Files are stored as `USER_COOKIES_DIR/<telegram_user_id>.txt` with mode 600 (`/data/cookies` in Docker, on the data volume).
+- Every message carrying cookies is deleted as soon as the bot has read it. In a group, `/cookies` is refused and the message deleted (this needs the bot to have the delete-messages right there).
+- For each download, the user's file is copied into the task's temp dir and handed to yt-dlp and gallery-dl. Refreshed cookies those tools write back are copied to the user's file afterwards, then the temp copy is deleted.
+- Downloads made with a user's own cookies are **never cached**, so another person sending the same link can't receive a private or login-only post.
+- With the local Bot API server (`TELEGRAM_LOCAL`), the server hands uploaded files to the bot as paths on its own disk, so both compose files mount its data volume into the bot container. The bot deletes the server's copy of each cookies file after reading it.
 
 ## Logs & Download History
 

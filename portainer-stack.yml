@@ -30,6 +30,7 @@ services:
       API_SERVER_URL: http://telegram-bot-api:8081
       USE_BROWSER_COOKIES: "false"
       COOKIES_FILE: /cookies/cookies.txt
+      USER_COOKIES_DIR: /data/cookies
       LOG_FILE: /data/tg-media-bot.log
       ALLOWED_CHATS_FILE: /data/allowed_chats.json
       MEDIA_CACHE_FILE: /data/media_cache.json
@@ -43,6 +44,9 @@ services:
       - bot-data:/data
       - bot-cookies:/cookies
       - bot-plugins:/plugins
+      # Files users send (e.g. /cookies uploads) as the local Bot API server
+      # stores them; it returns paths on this volume.
+      - bot-api-data:/var/lib/telegram-bot-api
     depends_on:
       telegram-bot-api:
         condition: service_healthy

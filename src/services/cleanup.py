@@ -65,6 +65,11 @@ class CleanupService:
                     item.unlink()
                     files_removed += 1
                     logger.debug(f"Removed file: {item.name}")
+                elif item.is_dir():
+                    # e.g. the .cookies/ copy of a user's cookie file
+                    files_removed += sum(1 for f in item.rglob("*") if f.is_file())
+                    shutil.rmtree(item)
+                    logger.debug(f"Removed dir: {item.name}")
 
             # Remove directory if empty
             if not any(task_dir.iterdir()):

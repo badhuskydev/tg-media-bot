@@ -22,6 +22,7 @@ from ..queue import get_queue_manager
 from ..services.cleanup import get_cleanup_service
 from ..services.media_cache import get_media_cache
 from ..services.minimal_store import get_minimal_store
+from ..services.user_cookies import get_user_cookie_store
 from ..services.uploader import (
     UploaderService,
     cache_entry_from_message,
@@ -59,6 +60,7 @@ class BotHandlers:
         self.minimal_store = get_minimal_store()
         self.downloader = YtDlpDownloader()
         self.gallery = GalleryDlDownloader()
+        self.user_cookies = get_user_cookie_store()
         self.uploader = UploaderService(bot)
         self._user_states: dict[int, DownloadState] = {}
         # task_id -> the background asyncio.Task running the download, so /cancel
@@ -238,6 +240,7 @@ class BotHandlers:
         temp_dir.mkdir(parents=True, exist_ok=True)
 
         slot_acquired = False
+        cookies = None  # the user's own cookies (/cookies), copied for this run
         try:
             # Instant re-send if we've already uploaded this URL+format.
             cached = self.cache.get(task.url, task.preferred_format.value)
@@ -305,8 +308,20 @@ class BotHandlers:
                 text += f"\nTask: `{task.task_id}`"
                 await self._update_status_message(chat_id, status_msg_id, text)
 
+            # The requesting user's own cookies (/cookies), if they stored
+            # any, replace COOKIES_FILE for this download. A copy goes into the
+            # temp dir, since the tools write refreshed cookies back to it.
+            cookies = self.user_cookies.check_out(user_id, temp_dir)
+
             # Download (yt-dlp, falling back to gallery-dl for image posts)
-            result = await self._download(task, temp_dir, on_progress)
+            result = await self._download(
+                task, temp_dir, on_progress,
+                cookies_file=str(cookies.path) if cookies else None,
+            )
+            used_user_cookies = cookies is not None
+            if cookies is not None:
+                self.user_cookies.check_in(cookies)
+                cookies = None
 
             if not result.success:
                 await self._notify_error(
@@ -405,7 +420,13 @@ class BotHandlers:
                     result.file_size,
                 )
                 # Cache the file_id(s) so repeat requests are resent instantly.
-                if entry is not None:
+                # Not when the user's own cookies were used: the post may be
+                # private or login-only, and the cache would resend it to
+                # anyone who sends the same link.
+                if entry is not None and used_user_cookies:
+                    logger.info("Not caching: downloaded with the user's own cookies",
+                                task_id=task.task_id)
+                elif entry is not None:
                     # So a resend from cache gets the same caption.
                     entry["author"] = result.author
                     entry["author_url"] = result.author_url
@@ -459,13 +480,16 @@ class BotHandlers:
             )
 
         finally:
+            # Cancelled or crashed mid-download: still keep refreshed cookies.
+            if cookies is not None:
+                self.user_cookies.check_in(cookies)
             # Release the global slot if we took one, then clean up temp files.
             if slot_acquired:
                 self.queue.release_slot()
             success, count = self.cleanup.cleanup_task_dir(temp_dir)
             logger.cleanup_completed(task.task_id, success, count)
 
-    async def _download(self, task, temp_dir, on_progress) -> DownloadResult:
+    async def _download(self, task, temp_dir, on_progress, cookies_file=None) -> DownloadResult:
         """Download with yt-dlp, using gallery-dl for what yt-dlp can't do:
 
         - TikTok photo posts (``/photo/`` links) go straight to gallery-dl;
@@ -480,16 +504,20 @@ class BotHandlers:
 
         If a fallback fails (or gallery-dl isn't installed), the yt-dlp
         result is returned; gallery-dl's own error is only logged.
+
+        ``cookies_file`` (the requesting user's own cookies, if any) goes to
+        both yt-dlp and gallery-dl in place of COOKIES_FILE.
         """
         if is_tiktok_photo_url(task.url):
             logger.info("TikTok photo post — using gallery-dl", task_id=task.task_id)
-            return await self.gallery.download(task.url, temp_dir)
+            return await self.gallery.download(task.url, temp_dir, cookies_file=cookies_file)
 
         photo_check = None
         if (is_x_post_url(task.url)
                 and task.preferred_format != MediaFormat.AUDIO
                 and not task.max_height):
-            photo_check = asyncio.create_task(self.gallery.has_photos(task.url))
+            photo_check = asyncio.create_task(
+                self.gallery.has_photos(task.url, cookies_file=cookies_file))
 
         try:
             result = await self.downloader.download(
@@ -498,6 +526,7 @@ class BotHandlers:
                 preferred_format=task.preferred_format,
                 progress_callback=on_progress,
                 max_height=task.max_height,
+                cookies_file=cookies_file,
             )
 
             if result.success:
@@ -505,7 +534,7 @@ class BotHandlers:
                     return result
                 logger.info("X post mixes videos and photos — using gallery-dl",
                             task_id=task.task_id)
-                gallery = await self.gallery.download(task.url, temp_dir)
+                gallery = await self.gallery.download(task.url, temp_dir, cookies_file=cookies_file)
                 if gallery.success:
                     return gallery
                 logger.info(f"gallery-dl failed, sending videos only: {gallery.error}",
@@ -520,7 +549,7 @@ class BotHandlers:
                 photo_check.cancel()
 
         logger.info("No video in post — trying gallery-dl", task_id=task.task_id)
-        gallery = await self.gallery.download(task.url, temp_dir)
+        gallery = await self.gallery.download(task.url, temp_dir, cookies_file=cookies_file)
         if gallery.success:
             return gallery
         logger.info(f"gallery-dl fallback failed: {gallery.error}", task_id=task.task_id)

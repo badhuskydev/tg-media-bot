@@ -1,5 +1,8 @@
 """Command handlers for bot commands."""
 
+from pathlib import Path
+from typing import Optional
+
 from aiogram import Bot, types
 from aiogram.fsm.context import FSMContext
 
@@ -25,6 +28,81 @@ SUPPORTED_PLATFORMS = [
 ]
 
 
+COOKIES_HELP = """🍪 Use your own cookies, for posts that need you to be logged in.
+
+Upload: send a Netscape-format cookies.txt with /cookies as its caption, or reply to this message with the file. A browser extension such as "Get cookies.txt LOCALLY" can export one.
+
+Paste: copy one site's Cookie request header from your browser's developer tools (Network tab) and send
+/cookies <site> <cookie string>
+Sites: reddit, instagram, x, tiktok, youtube, bluesky
+Pasting replaces your cookies for that site and keeps the rest.
+
+/cookies status - which sites your cookies cover
+/cookies delete - remove your cookies
+
+Your cookies are only used for your own downloads, and those downloads aren't cached for anyone else. Messages carrying cookies are deleted as soon as they're read."""
+
+_COOKIES_DELETE_WORDS = ("delete", "remove", "clear")
+
+
+async def _delete_message(message: types.Message) -> bool:
+    """Best-effort delete (the bot may lack the right in a group)."""
+    try:
+        await message.delete()
+        return True
+    except Exception as e:
+        logger.info(f"Could not delete message: {e}")
+        return False
+
+
+async def _read_document(bot: Bot, document: types.Document) -> bytes:
+    """Download a document the user sent.
+
+    With a local Bot API server (TELEGRAM_LOCAL), getFile returns a path on
+    the server's disk instead of a download URL; that volume has to be
+    mounted into the bot container at the same path. The server's copy is
+    deleted after reading so the cookies don't stay on its disk.
+    """
+    from ..services.user_cookies import MAX_COOKIE_FILE_BYTES, CookieFormatError
+
+    if document.file_size and document.file_size > MAX_COOKIE_FILE_BYTES:
+        raise CookieFormatError("file is too large to be a cookies.txt")
+    file = await bot.get_file(document.file_id)
+    path = file.file_path or ""
+    if path.startswith("/"):
+        local = Path(path)
+        if not local.is_file():
+            raise FileNotFoundError(
+                "the local Bot API server's files aren't visible to the bot "
+                "(mount its data volume into the bot container)")
+        data = local.read_bytes()
+        try:
+            local.unlink()
+        except OSError as e:
+            logger.info(f"Could not remove the API server's copy of the file: {e}")
+        return data
+    buf = await bot.download_file(path)
+    return buf.read()
+
+
+def is_cookies_prompt(message: Optional[types.Message]) -> bool:
+    """A message a cookies.txt reply should be read against: the user's own
+    /cookies command, or one of the bot's 🍪 replies to it."""
+    if message is None:
+        return False
+    text = message.text or message.caption or ""
+    if text.startswith("/cookies"):
+        return True
+    return bool(message.from_user and message.from_user.is_bot and "🍪" in text)
+
+
+def _domains_summary(domains: dict, limit: int = 25) -> str:
+    names = [f"{d} ({n})" for d, n in domains.items()]
+    more = len(names) - limit
+    text = ", ".join(names[:limit])
+    return text + (f", and {more} more" if more > 0 else "")
+
+
 class CommandHandlers:
     """Handlers for bot commands."""
 
@@ -44,6 +122,7 @@ Send me any media URL and I'll download and send it back to you.
 /status - Show your active downloads
 /minimal on|off - Toggle minimal UI (default on: no status messages, just the post)
 /topic lock|unlock|status - Restrict the bot to one forum topic in this group
+/cookies - Use your own cookies for login-only posts (private chat only)
 
 <b>Supported Platforms:</b>
 """
@@ -229,3 +308,109 @@ Send me any media URL and I'll download and send it back to you.
             for label, value in QUALITY_CHOICES
         ])
         await message.answer("🎚️ Choose a quality:", reply_markup=keyboard)
+
+    async def cmd_cookies(self, message: types.Message):
+        """Handle /cookies — store, check, or delete the user's own cookies.
+
+        Private chat only. A cookies.txt arrives as a document captioned
+        /cookies, or as a reply to /cookies (or to the bot's 🍪 reply);
+        ``/cookies <site> <cookie string>`` merges a pasted Cookie header.
+        Any message carrying cookies is deleted once read.
+        """
+        from ..services.user_cookies import (
+            SITE_DOMAINS, CookieFormatError, get_user_cookie_store,
+        )
+
+        text = message.text or message.caption or ""
+        args = text.split(maxsplit=2)[1:]
+        sub = args[0].lower() if args else ""
+        document = message.document
+
+        if message.chat.type != "private":
+            deleted = await _delete_message(message)
+            await message.answer(
+                "🍪 /cookies only works in a private chat with me."
+                + (" I removed your message so your cookies aren't shared here."
+                   if deleted else
+                   " I couldn't remove your message here, so please delete it "
+                   "yourself if it contains cookies.")
+            )
+            return
+
+        store = get_user_cookie_store()
+        if not store.enabled:
+            if document or len(args) >= 2:
+                await _delete_message(message)
+            await message.answer(
+                "🍪 Per-user cookies aren't enabled on this bot (USER_COOKIES_DIR isn't set).")
+            return
+
+        user_id = message.from_user.id
+
+        if document is not None:
+            try:
+                data = await _read_document(self.bot, document)
+                domains = store.save(user_id, data)
+            except CookieFormatError as e:
+                await _delete_message(message)
+                await message.answer(
+                    f"❌ That isn't a usable cookies file: {e}.\n\n{COOKIES_HELP}")
+                return
+            except Exception as e:
+                logger.error(f"Could not read uploaded cookies: {e}", user_id=user_id)
+                await _delete_message(message)
+                await message.answer(f"❌ Couldn't read that file: {e}")
+                return
+            await _delete_message(message)
+            await message.answer(
+                f"✅ Cookies saved and your message deleted.\n"
+                f"They cover: {_domains_summary(domains)}")
+            return
+
+        if not sub:
+            await message.answer(COOKIES_HELP)
+            return
+
+        if sub == "status":
+            domains = store.status(user_id)
+            if domains is None:
+                await message.answer(
+                    "🍪 You have no cookies stored. Downloads use the bot's shared cookies, "
+                    "if any. Send /cookies for how to add yours.")
+            elif not domains:
+                await message.answer("🍪 You have a cookie file stored, but it has no cookies in it.")
+            else:
+                await message.answer(
+                    f"🍪 Your cookies cover: {_domains_summary(domains)}\n"
+                    "They're used for your downloads instead of the bot's shared cookies.")
+            return
+
+        if sub in _COOKIES_DELETE_WORDS:
+            if store.delete(user_id):
+                await message.answer("🗑️ Your cookies are deleted.")
+            else:
+                await message.answer("🍪 You have no cookies stored.")
+            return
+
+        # /cookies <site> <cookie string>: the message carries secrets, so it
+        # goes before anything else, even when it can't be used.
+        await _delete_message(message)
+        if sub not in SITE_DOMAINS:
+            await message.answer(
+                f"❌ Unknown site \"{args[0][:30]}\". Your message was deleted.\n\n{COOKIES_HELP}")
+            return
+        if len(args) < 2:
+            await message.answer(
+                f"❌ No cookie string after \"{sub}\". Your message was deleted.\n\n{COOKIES_HELP}")
+            return
+        try:
+            store.save_header(user_id, sub, args[1])
+        except CookieFormatError as e:
+            await message.answer(
+                f"❌ Couldn't read that cookie string: {e}. Your message was deleted."
+                f"\n\n{COOKIES_HELP}")
+            return
+        sites = ", ".join(d.lstrip(".") for d in SITE_DOMAINS[sub])
+        await message.answer(
+            f"✅ Cookies for {sites} saved and your message deleted.\n"
+            "/cookies status shows everything you have stored.")

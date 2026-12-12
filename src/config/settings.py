@@ -47,6 +47,10 @@ class Settings:
     # downloads (e.g. Instagram). Takes precedence over browser cookies when
     # the file exists. Used in Docker, where browser cookies aren't available.
     cookies_file: str = ""
+    # Directory for per-user cookie files (/cookies), stored as
+    # <telegram_user_id>.txt with mode 600. A user's file is used for their
+    # downloads instead of cookies_file. Empty = /cookies is disabled.
+    user_cookies_dir: str = ""
 
     # Optional path to a JSON file persisting group/supergroup chat IDs that an
     # allowed user has activated the bot in. Empty = in-memory only (not saved).
@@ -146,6 +150,7 @@ def _load_settings() -> Settings:
         use_browser_cookies=os.getenv("USE_BROWSER_COOKIES", "true").lower() == "true",
         browser_name=os.getenv("BROWSER_NAME", "firefox"),
         cookies_file=os.getenv("COOKIES_FILE", ""),
+        user_cookies_dir=os.getenv("USER_COOKIES_DIR", ""),
         allowed_chats_file=os.getenv("ALLOWED_CHATS_FILE", ""),
         cache_file=os.getenv("MEDIA_CACHE_FILE", ""),
         minimal_mode_file=os.getenv("MINIMAL_MODE_FILE", ""),

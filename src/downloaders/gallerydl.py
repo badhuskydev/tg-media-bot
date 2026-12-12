@@ -157,7 +157,8 @@ class GalleryDlDownloader:
     def __init__(self):
         self.settings = get_settings()
 
-    def _build_command(self, base: List[str], url: str, output_dir: Path) -> List[str]:
+    def _build_command(self, base: List[str], url: str, output_dir: Path,
+                       cookies_file: Optional[str] = None) -> List[str]:
         cmd = list(base)
         cmd.extend([
             # Exact target dir, no per-site subdirectories.
@@ -173,12 +174,14 @@ class GalleryDlDownloader:
             # TikTok slideshows: images only, not the background music.
             "-o", "extractor.tiktok.audio=false",
         ])
-        cmd.extend(self._cookie_args())
+        cmd.extend(self._cookie_args(cookies_file))
         cmd.append(url)
         return cmd
 
-    def _cookie_args(self) -> List[str]:
-        cookies_file = self.settings.cookies_file
+    def _cookie_args(self, override: Optional[str] = None) -> List[str]:
+        """--cookies for a per-download (user) file if given, else COOKIES_FILE.
+        gallery-dl writes refreshed cookies back to the file."""
+        cookies_file = override or self.settings.cookies_file
         if cookies_file and Path(cookies_file).exists():
             return ["--cookies", cookies_file]
         return []
@@ -199,7 +202,7 @@ class GalleryDlDownloader:
             await self._terminate(process)
             raise
 
-    async def list_media(self, url: str) -> Optional[List[dict]]:
+    async def list_media(self, url: str, cookies_file: Optional[str] = None) -> Optional[List[dict]]:
         """Metadata of every file in the post, without downloading anything
         (``gallery-dl --dump-json``). None if gallery-dl is missing or the
         listing fails."""
@@ -207,7 +210,11 @@ class GalleryDlDownloader:
         if base is None:
             return None
         cmd = [*base, "--dump-json", "--no-colors",
-               "--http-timeout", str(_HTTP_TIMEOUT), *self._cookie_args(), url]
+               "--http-timeout", str(_HTTP_TIMEOUT),
+               # Runs alongside yt-dlp on the same cookie file: leave writing
+               # refreshed cookies back to the download itself.
+               "-o", "extractor.cookies-update=false",
+               *self._cookie_args(cookies_file), url]
         try:
             rc, stdout, stderr = await self._run(
                 cmd, min(_LIST_TIMEOUT, self.settings.download_timeout))
@@ -235,17 +242,18 @@ class GalleryDlDownloader:
                 items.append(msg[2])
         return items
 
-    async def has_photos(self, url: str) -> bool:
+    async def has_photos(self, url: str, cookies_file: Optional[str] = None) -> bool:
         """True if the post at ``url`` contains at least one image. False when
         it doesn't, or when that can't be determined."""
-        items = await self.list_media(url) or []
+        items = await self.list_media(url, cookies_file) or []
         return any(
             str(m.get("type") or "").lower() == "photo"
             or str(m.get("extension") or "").lower() in _PHOTO_EXTS
             for m in items
         )
 
-    async def download(self, url: str, output_dir: Path) -> DownloadResult:
+    async def download(self, url: str, output_dir: Path,
+                       cookies_file: Optional[str] = None) -> DownloadResult:
         """Download every file in the post at ``url`` into ``output_dir``.
 
         Returns a DownloadResult whose ``files`` lists the media in post order
@@ -258,7 +266,7 @@ class GalleryDlDownloader:
 
         output_dir.mkdir(parents=True, exist_ok=True)
         existing = {p for p in output_dir.iterdir()}
-        cmd = self._build_command(base, url, output_dir)
+        cmd = self._build_command(base, url, output_dir, cookies_file)
 
         try:
             returncode, _, stderr_b = await self._run(cmd, self.settings.download_timeout)

@@ -276,7 +276,8 @@ class TestHandlerFallback:
         r = await handlers._download(self._task(), tmp_path, None)
 
         assert r is gallery_result
-        handlers.gallery.download.assert_awaited_once_with("https://x.com/a/status/1", tmp_path)
+        handlers.gallery.download.assert_awaited_once_with(
+            "https://x.com/a/status/1", tmp_path, cookies_file=None)
 
     async def test_no_fallback_when_ytdlp_succeeds(self, handlers, tmp_path):
         ok = DownloadResult(success=True, output_path=tmp_path / "v.mp4")
@@ -333,7 +334,7 @@ class TestHandlerTikTokPhotos:
         handlers.gallery.download.return_value = ok
 
         assert await handlers._download(self._task(url), tmp_path, None) is ok
-        handlers.gallery.download.assert_awaited_once_with(url, tmp_path)
+        handlers.gallery.download.assert_awaited_once_with(url, tmp_path, cookies_file=None)
 
     async def test_other_tiktok_errors_no_fallback(self, handlers, tmp_path):
         handlers.downloader.download.return_value = DownloadResult(
@@ -364,7 +365,7 @@ class TestHandlerMixedXPost:
 
     async def test_photos_present_uses_gallery(self, handlers, tmp_path):
         assert await handlers._download(self._task(), tmp_path, None) is self.post
-        handlers.gallery.has_photos.assert_awaited_once_with(self.URL)
+        handlers.gallery.has_photos.assert_awaited_once_with(self.URL, cookies_file=None)
 
     async def test_videos_only_keeps_ytdlp(self, handlers, tmp_path):
         handlers.gallery.has_photos.return_value = False
@@ -392,7 +393,7 @@ class TestHandlerMixedXPost:
         """The listing starts before yt-dlp finishes, so it adds no latency."""
         order = []
 
-        async def has_photos(url):
+        async def has_photos(url, cookies_file=None):
             order.append("check")
             return False
 
@@ -410,7 +411,7 @@ class TestHandlerMixedXPost:
         started = asyncio.Event()
         cancelled = []
 
-        async def slow_check(url):
+        async def slow_check(url, cookies_file=None):
             started.set()
             try:
                 await asyncio.sleep(60)
